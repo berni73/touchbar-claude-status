@@ -1,6 +1,6 @@
 #!/bin/sh
-# Hook Claude Code: zapisuje stan sesji dla wskaźnika na Touch Barze.
-# Użycie: hook.sh thinking|writing|tool|waiting|done|end   (JSON hooka na stdin)
+# Claude Code hook: records the session state for the Touch Bar indicator.
+# Usage: hook.sh thinking|writing|tool|waiting|done|end   (the hook's JSON on stdin)
 dir="$HOME/.claude/touchbar/sessions"
 input=$(cat)
 field() {
@@ -10,14 +10,14 @@ sid=$(field session_id | tr -cd 'A-Za-z0-9_-')
 [ -n "$sid" ] || exit 0
 mkdir -p "$dir"
 state="$1"
-# Pytanie do użytkownika albo plan do akceptacji = Claude czeka, a nie pracuje.
+# A question to the user or a plan to approve = Claude is waiting, not working.
 if [ "$state" = tool ]; then
   case "$(field tool_name)" in
     AskUserQuestion|ExitPlanMode) state=waiting ;;
   esac
 fi
-# „Piszę” to sygnał pomocniczy (leci w tle): może tylko podmienić „myślę”,
-# nigdy nie nadpisuje pracy narzędzia, czekania ani zakończenia.
+# “Writing” is an auxiliary signal (it runs in the background): it may only replace
+# “thinking”, never a running tool, waiting or done.
 if [ "$state" = writing ]; then
   [ "$(head -1 "$dir/$sid" 2>/dev/null)" = thinking ] || exit 0
 fi

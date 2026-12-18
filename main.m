@@ -1,19 +1,22 @@
-// ClaudeTouchBar — wskaźnik stanu Claude Code na Touch Barze (Control Strip).
+// ClaudeTouchBar — a status indicator for Claude Code on the Touch Bar (Control Strip).
 //
-// Stan bierze z plików ~/.claude/touchbar/sessions/<session_id>, które zapisuje
-// hook.sh (wiersz 1: thinking | writing | tool | waiting | done, wiersz 2: ścieżka
-// zapisu sesji). Przy jasności stoi jeden przycisk z iskrą w stanie najpilniejszej
-// konwersacji; jego stuknięcie rozwija nakładkę z dużym przyciskiem dla każdej aktywnej
-// konwersacji (tytuł i stan), a wybranie którejś otwiera ją w aplikacji Claude. Nakładka
-// zostaje po wyborze; chowa ją ponowne stuknięcie, krzyżyk albo 30 s bez stuknięć.
+// State comes from the files ~/.claude/touchbar/sessions/<session_id> written by
+// hook.sh (line 1: thinking | writing | tool | waiting | done, line 2: the transcript
+// path). One button with a spark sits next to the brightness control and shows the state
+// of the most urgent conversation. Tapping it opens an overlay with a large button for
+// every active conversation (title and state); picking one opens it in the Claude
+// desktop app. The overlay stays after a pick; it is hidden by another tap on the small
+// button, by the close box, or after 30 s without a tap.
 //
-// Control Strip przyjmuje tylko jeden dodatkowy przycisk naraz (kolejne się
-// nadpisują) i ma stałą szerokość ~55 pt, stąd nakładka w lewej części paska.
+// The Control Strip accepts only one extra button at a time (later ones replace earlier
+// ones) and its width is fixed at about 55 pt, hence the overlay in the left part of
+// the bar.
 //
-// Nakładkę pokazuje osobny proces pomocniczy (ten sam program z `--overlay`,
-// uruchamiany przez proces główny). Tak jest sprawdzone: przycisk i nakładka widoczne
-// naraz razem z jasnością i głośnością. Czy jeden proces też by wystarczył, nie zostało
-// rozstrzygnięte — zrzuty z tamtych prób wypadły na wygaszony pasek.
+// The overlay is presented by a separate helper process (the same program run with
+// `--overlay`, started by the main process). That arrangement is the verified one: the
+// button and the overlay are visible together with brightness and volume. Whether a
+// single process would do as well was not settled — the screenshots from those attempts
+// were taken while the bar had switched itself off.
 
 #import <Cocoa/Cocoa.h>
 #import <dlfcn.h>
@@ -25,12 +28,12 @@ static NSString *const kItemID = @"local.claude-touchbar.status";
 static NSString *const kClaudeBundleID = @"com.anthropic.claudefordesktop";
 static const NSInteger kMaxSlots = 4;
 static const CGFloat kImageW = 50, kImageH = 28;
-static const CGFloat kBigW = 132;   // szerokość obrazu dużego przycisku w nakładce
+static const CGFloat kBigW = 132;   // width of a large button's image in the overlay
 static NSString *const kBigPrefix = @"local.claude-touchbar.conv.";
-// Po tylu sekundach bez stuknięcia nakładka z dużymi przyciskami chowa się sama.
+// After this many seconds without a tap the overlay with the large buttons hides itself.
 static const NSTimeInterval kOverlayIdleSeconds = 30;
 
-// Prywatne API Touch Bara (to samo, z którego korzystają MTMR i Pock).
+// Private Touch Bar API (the same one MTMR and Pock use).
 @interface NSTouchBarItem (ClaudeTray)
 + (void)addSystemTrayItem:(NSTouchBarItem *)item;
 + (void)removeSystemTrayItem:(NSTouchBarItem *)item;
@@ -45,7 +48,7 @@ typedef void (*DFRPresenceFn)(NSString *, BOOL);
 static DFRPresenceFn gSetPresence = NULL;
 static void (*gShowsCloseBox)(BOOL) = NULL;
 
-// Kolejność = priorytet.
+// Order = priority.
 typedef NS_ENUM(NSInteger, CState) {
     CIdle = 0,
     CDone,
@@ -55,7 +58,7 @@ typedef NS_ENUM(NSInteger, CState) {
     CWaiting,
 };
 
-// Napisy na pasku: po polsku na Macu z polskim systemem, w pozostałych po angielsku.
+// Captions on the bar: Polish on a Mac whose system language is Polish, English elsewhere.
 static BOOL gPolish = NO;
 #define L(pl, en) (gPolish ? @pl : @en)
 
@@ -76,39 +79,39 @@ static NSColor *ClaudeOrange(CGFloat alpha) {
 
 #pragma mark - Model
 
-// Jedna aktywna konwersacja na pasku.
+// One active conversation on the bar.
 @interface Slot : NSObject
-@property (nonatomic, copy) NSString *sid;      // session_id z hooka
-@property (nonatomic, copy) NSString *localID;  // local_… w aplikacji Claude; nil = sesja spoza aplikacji
-@property (nonatomic, copy) NSString *title;    // tytuł konwersacji z aplikacji
+@property (nonatomic, copy) NSString *sid;      // session_id from the hook
+@property (nonatomic, copy) NSString *localID;  // local_… in the Claude desktop app; nil = a session outside the app
+@property (nonatomic, copy) NSString *title;    // conversation title from the app
 @property (nonatomic) CState state;
-@property (nonatomic) NSInteger seed;           // żeby iskry nie animowały się równo
+@property (nonatomic) NSInteger seed;           // so the sparks do not animate in step
 @end
 @implementation Slot
 @end
 
-// Sesja z magazynu aplikacji Claude (claude-code-sessions/…/local_*.json).
+// A session from the Claude desktop app's store (claude-code-sessions/…/local_*.json).
 @interface DeskSession : NSObject
 @property (nonatomic, strong) NSDate *mtime;
 @property (nonatomic, copy) NSString *localID;
 @property (nonatomic, copy) NSString *title;
 @property (nonatomic, copy) NSArray<NSString *> *cliIDs;
-@property (nonatomic) double lastFocusedAt;     // sekundy od 1970
+@property (nonatomic) double lastFocusedAt;     // seconds since 1970
 @end
 @implementation DeskSession
 @end
 
-// Ostatni wpis user/assistant z zapisu sesji.
+// The last user/assistant entry of a session transcript.
 @interface TailInfo : NSObject
 @property (nonatomic) unsigned long long size;
 @property (nonatomic, strong) NSDate *mtime;
-@property (nonatomic, strong) NSDate *entryTime;   // nil = nie znaleziono
+@property (nonatomic, strong) NSDate *entryTime;   // nil = not found
 @property (nonatomic) BOOL interrupted;
 @end
 @implementation TailInfo
 @end
 
-#pragma mark - Rysowanie
+#pragma mark - Drawing
 
 static void DrawSpark(CState st, double t, CGFloat cx, CGFloat cy, CGFloat outer, CGFloat inner, CGFloat lw, BOOL onChip) {
     if (st == CDone) {
@@ -136,17 +139,17 @@ static void DrawSpark(CState st, double t, CGFloat cx, CGFloat cy, CGFloat outer
     for (int i = 0; i < n; i++) {
         double len = 1.0;
         switch (st) {
-            case CThinking: {  // spokojny „oddech”, promienie na zmianę
+            case CThinking: {  // calm “breathing”, rays alternating
                 double ph = t * 2 * M_PI / 1.5 + (i % 2) * M_PI;
                 len = 0.45 + 0.55 * (0.5 + 0.5 * sin(ph));
                 break;
             }
-            case CWriting: {   // szybka fala biegnąca dookoła
+            case CWriting: {   // a fast wave running around
                 double ph = t * 2 * M_PI / 0.8 - i * 2 * M_PI / n;
                 len = 0.35 + 0.65 * (0.5 + 0.5 * sin(ph));
                 break;
             }
-            case CTool:        // stały kształt, obrót
+            case CTool:        // fixed shape, rotating
             case CIdle:
                 len = (i % 2) ? 0.62 : 1.0;
                 break;
@@ -164,7 +167,7 @@ static void DrawSpark(CState st, double t, CGFloat cx, CGFloat cy, CGFloat outer
     [p stroke];
 }
 
-// Najdłuższy początek tekstu, który mieści się w danej szerokości.
+// The longest prefix of the text that fits the given width.
 static NSString *FitPrefix(NSString *s, NSDictionary *attrs, CGFloat maxWidth) {
     NSString *best = @"";
     NSUInteger i = 0;
@@ -178,9 +181,9 @@ static NSString *FitPrefix(NSString *s, NSDictionary *attrs, CGFloat maxWidth) {
     return [best stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
 }
 
-// Obraz małego przycisku przy jasności: zawsze jedna iskra w stanie najpilniejszej
-// konwersacji i słowo stanu. Przy kilku konwersacjach dochodzi licznik „×N”, a
-// zielona kropka mówi, że któraś już skończyła.
+// Image of the small button next to brightness: always a single spark in the state of
+// the most urgent conversation, plus the state word. With several conversations a “×N”
+// counter is added, and a green dot says that one of them has already finished.
 static NSImage *StatusImage(NSArray<Slot *> *slots, double t) {
     return [NSImage imageWithSize:NSMakeSize(kImageW, kImageH) flipped:NO drawingHandler:^BOOL(NSRect r) {
         CState st = CIdle;
@@ -215,7 +218,7 @@ static NSImage *StatusImage(NSArray<Slot *> *slots, double t) {
     }];
 }
 
-// Obraz dużego przycisku w nakładce: iskra, tytuł konwersacji i słowo stanu.
+// Image of a large overlay button: spark, conversation title and state word.
 static NSImage *BigImage(Slot *s, double t) {
     return [NSImage imageWithSize:NSMakeSize(kBigW, kImageH) flipped:NO drawingHandler:^BOOL(NSRect r) {
         BOOL waiting = (s.state == CWaiting);
@@ -241,16 +244,16 @@ static NSImage *BigImage(Slot *s, double t) {
     }];
 }
 
-#pragma mark - Przycisk
+#pragma mark - Buttons
 
-// Duży przycisk jednej konwersacji w nakładce.
+// The large button of one conversation in the overlay.
 @interface ConvButton : NSButton
 @property (nonatomic, copy) NSString *sid;
 @end
 @implementation ConvButton
 @end
 
-#pragma mark - Aplikacja
+#pragma mark - App
 
 @interface AppDelegate : NSObject <NSApplicationDelegate, NSTouchBarDelegate>
 @property (nonatomic, strong) NSCustomTouchBarItem *item;
@@ -260,8 +263,8 @@ static NSImage *BigImage(Slot *s, double t) {
 @property (nonatomic, strong) NSMutableDictionary<NSString *, TailInfo *> *tails;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, DeskSession *> *deskByPath;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, DeskSession *> *deskByCli;
-@property (nonatomic, copy) NSString *focusedLocalID;   // konwersacja ostatnio oglądana w aplikacji
-@property (nonatomic, strong) NSMutableArray<NSString *> *order;  // kolejność pojawiania się sesji
+@property (nonatomic, copy) NSString *focusedLocalID;   // the conversation last looked at in the app
+@property (nonatomic, strong) NSMutableArray<NSString *> *order;  // the order in which sessions appeared
 @property (nonatomic, strong) NSISO8601DateFormatter *iso;
 @property (nonatomic, copy) NSString *baseDir;
 @property (nonatomic, copy) NSString *sessionsDir;
@@ -269,14 +272,14 @@ static NSImage *BigImage(Slot *s, double t) {
 @property (nonatomic, copy) NSString *signature;
 @property (nonatomic) NSTimeInterval t0;
 @property (nonatomic) NSInteger tick;
-// Nakładka z dużymi przyciskami (gdy aktywne są co najmniej dwie konwersacje).
+// The overlay with large buttons (when at least two conversations are active).
 @property (nonatomic, strong) NSTouchBar *bigBar;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, ConvButton *> *bigButtons;
-@property (nonatomic) BOOL overlayShown;      // pokazana i nie schowana przez nas
-@property (nonatomic) NSTimeInterval overlayTouchedAt;   // ostatnie pokazanie albo stuknięcie
+@property (nonatomic) BOOL overlayShown;      // presented and not hidden by us
+@property (nonatomic) NSTimeInterval overlayTouchedAt;   // last time it was presented or tapped
 @property (nonatomic) BOOL overlayWanted;
-@property (nonatomic) BOOL overlayMode;       // YES w procesie pomocniczym
-@property (nonatomic, strong) NSTask *helper; // proces pomocniczy (tylko w głównym)
+@property (nonatomic) BOOL overlayMode;       // YES in the helper process
+@property (nonatomic, strong) NSTask *helper; // the helper process (main process only)
 @end
 
 @implementation AppDelegate
@@ -293,7 +296,7 @@ static NSImage *BigImage(Slot *s, double t) {
     self.bigBar.defaultItemIdentifiers = @[];
     self.iso = [NSISO8601DateFormatter new];
     self.iso.formatOptions = NSISO8601DateFormatWithInternetDateTime | NSISO8601DateFormatWithFractionalSeconds;
-    // CLAUDE_TOUCHBAR_DIR pozwala testować na osobnym zestawie plików stanu.
+    // CLAUDE_TOUCHBAR_DIR lets tests run on a separate set of state files.
     const char *dirOverride = getenv("CLAUDE_TOUCHBAR_DIR");
     self.baseDir = dirOverride ? @(dirOverride) : [NSHomeDirectory() stringByAppendingPathComponent:@".claude/touchbar"];
     self.sessionsDir = [self.baseDir stringByAppendingPathComponent:@"sessions"];
@@ -307,7 +310,7 @@ static NSImage *BigImage(Slot *s, double t) {
         self.item = [[NSCustomTouchBarItem alloc] initWithIdentifier:kItemID];
         self.item.view = self.button;
         [self present:YES];
-        // Proces od nakładki startuje chwilę po zarejestrowaniu przycisku.
+        // The overlay process starts a moment after the button has been registered.
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             [self startHelper];
         });
@@ -322,10 +325,10 @@ static NSImage *BigImage(Slot *s, double t) {
 
 - (void)didWake:(NSNotification *)n {
     [self present:YES];
-    if (self.overlayMode && self.overlayShown) [self showOverlay:@"wybudzenie"];
+    if (self.overlayMode && self.overlayShown) [self showOverlay:@"wake"];
 }
 
-// Uruchamia proces pomocniczy od nakładki i podnosi go ponownie, gdyby padł.
+// Starts the overlay helper process and brings it back if it dies.
 - (void)startHelper {
     NSTask *t = [NSTask new];
     t.executableURL = [NSURL fileURLWithPath:[[NSBundle mainBundle] executablePath]];
@@ -344,8 +347,8 @@ static NSImage *BigImage(Slot *s, double t) {
     [self.helper terminate];
 }
 
-// Wstawia przycisk do Control Stripa. Pasek potrafi go zgubić (uśpienie, restart
-// ControlStrip), więc obecność jest co jakiś czas potwierdzana.
+// Puts the button into the Control Strip. The bar can lose it (sleep, a ControlStrip
+// restart), so its presence is re-asserted from time to time.
 - (void)present:(BOOL)readd {
     if (self.overlayMode) return;
     if (![NSTouchBarItem respondsToSelector:@selector(addSystemTrayItem:)] || !gSetPresence) return;
@@ -356,18 +359,18 @@ static NSImage *BigImage(Slot *s, double t) {
     gSetPresence(kItemID, YES);
 }
 
-#pragma mark Dotyk
+#pragma mark Taps
 
-// Mały przycisk: przy kilku konwersacjach rozwija (albo zwija) nakładkę z dużymi
-// przyciskami, przy jednej od razu ją otwiera, bez żadnej — otwiera aplikację.
+// Small button: with several conversations it opens (or closes) the overlay with the
+// large buttons, with one it opens that conversation, with none it opens the app.
 - (void)tapped:(id)sender {
-    [self smallTap:@"dotyk"];
+    [self smallTap:@"touch"];
 }
 
 - (void)smallTap:(NSString *)source {
     NSArray<Slot *> *slots = self.slots;
     if (slots.count >= 2) {
-        [self appendLog:[NSString stringWithFormat:@"%@ %@ sesji=%lu -> nakładka\n",
+        [self appendLog:[NSString stringWithFormat:@"%@ %@ sessions=%lu -> overlay\n",
                          [self.iso stringFromDate:[NSDate date]], source, (unsigned long)slots.count]];
         [@"1" writeToFile:[self.baseDir stringByAppendingPathComponent:@"overlay-toggle"]
                atomically:YES encoding:NSUTF8StringEncoding error:nil];
@@ -378,19 +381,19 @@ static NSImage *BigImage(Slot *s, double t) {
 
 - (void)convTapped:(ConvButton *)sender {
     for (Slot *s in self.slots) {
-        if ([s.sid isEqualToString:sender.sid]) { [self openSlot:s source:@"duży przycisk"]; break; }
+        if ([s.sid isEqualToString:sender.sid]) { [self openSlot:s source:@"large button"]; break; }
     }
-    // Nakładka zostaje, żeby dało się skakać między konwersacjami; chowa ją użytkownik
-    // (mały przycisk, krzyżyk) albo upływ czasu bez stuknięć.
+    // The overlay stays so the user can hop between conversations; it is hidden by the
+    // user (small button, close box) or by time passing without a tap.
     self.overlayTouchedAt = [NSDate timeIntervalSinceReferenceDate];
 }
 
-// Otwiera konwersację w aplikacji Claude (albo samą aplikację, gdy sesja jest spoza niej).
+// Opens the conversation in the Claude desktop app (or just the app for a session outside it).
 - (void)openSlot:(Slot *)hit source:(NSString *)source {
-    [self appendLog:[NSString stringWithFormat:@"%@ %@ sesji=%lu -> %@ %@\n",
+    [self appendLog:[NSString stringWithFormat:@"%@ %@ sessions=%lu -> %@ %@\n",
                      [self.iso stringFromDate:[NSDate date]], source, (unsigned long)self.slots.count,
-                     hit ? [hit.sid substringToIndex:MIN((NSUInteger)8, hit.sid.length)] : @"aplikacja",
-                     hit.localID ? @"(konwersacja)" : @"(tylko aplikacja)"]];
+                     hit ? [hit.sid substringToIndex:MIN((NSUInteger)8, hit.sid.length)] : @"app",
+                     hit.localID ? @"(conversation)" : @"(app only)"]];
 
     NSWorkspace *ws = [NSWorkspace sharedWorkspace];
     if (hit.localID) {
@@ -400,12 +403,12 @@ static NSImage *BigImage(Slot *s, double t) {
         NSURL *app = [ws URLForApplicationWithBundleIdentifier:kClaudeBundleID];
         if (app) [ws openApplicationAtURL:app configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
     }
-    if (hit && hit.state == CDone) {  // obejrzane — ptaszek znika
+    if (hit && hit.state == CDone) {  // seen — the check mark goes away
         [[NSFileManager defaultManager] removeItemAtPath:[self.sessionsDir stringByAppendingPathComponent:hit.sid] error:nil];
     }
 }
 
-#pragma mark Nakładka
+#pragma mark Overlay
 
 - (NSTouchBarItem *)touchBar:(NSTouchBar *)touchBar makeItemForIdentifier:(NSTouchBarItemIdentifier)identifier {
     if (![identifier hasPrefix:kBigPrefix]) return nil;
@@ -424,29 +427,29 @@ static NSImage *BigImage(Slot *s, double t) {
 - (void)showOverlay:(NSString *)why {
     if (![NSTouchBar respondsToSelector:@selector(presentSystemModalTouchBar:systemTrayItemIdentifier:)]) return;
     if (gShowsCloseBox) gShowsCloseBox(YES);
-    // Zawsze od zera: ponowne pokazanie już pokazanej nakładki nic nie odświeża.
+    // Always from scratch: presenting an already presented overlay refreshes nothing.
     [NSTouchBar dismissSystemModalTouchBar:self.bigBar];
     [NSTouchBar presentSystemModalTouchBar:self.bigBar systemTrayItemIdentifier:nil];
     self.overlayShown = YES;
     self.overlayTouchedAt = [NSDate timeIntervalSinceReferenceDate];
     [self frame];
-    [self appendLog:[NSString stringWithFormat:@"%@ nakładka: pokazana (%@)\n", [self.iso stringFromDate:[NSDate date]], why]];
+    [self appendLog:[NSString stringWithFormat:@"%@ overlay: shown (%@)\n", [self.iso stringFromDate:[NSDate date]], why]];
 }
 
 - (void)hideOverlay:(NSString *)why {
     if (!self.overlayShown) return;
     [NSTouchBar dismissSystemModalTouchBar:self.bigBar];
     self.overlayShown = NO;
-    [self appendLog:[NSString stringWithFormat:@"%@ nakładka: schowana (%@)\n", [self.iso stringFromDate:[NSDate date]], why]];
+    [self appendLog:[NSString stringWithFormat:@"%@ overlay: hidden (%@)\n", [self.iso stringFromDate:[NSDate date]], why]];
 }
 
-// Utrzymuje listę dużych przycisków zgodną z aktywnymi konwersacjami. Sama nakładka
-// pojawia się tylko po stuknięciu małego przycisku; znika, gdy zostaje mniej niż dwie.
+// Keeps the list of large buttons in line with the active conversations. The overlay itself
+// appears only after a tap on the small button; it goes away when fewer than two are left.
 - (void)updateOverlay {
     NSArray<Slot *> *slots = self.slots;
     self.overlayWanted = slots.count >= 2;
     if (!self.overlayWanted) {
-        [self hideOverlay:@"mniej niż 2 konwersacje"];
+        [self hideOverlay:@"fewer than 2 conversations"];
         self.bigBar.defaultItemIdentifiers = @[];
         [self.bigButtons removeAllObjects];
         return;
@@ -467,27 +470,27 @@ static NSImage *BigImage(Slot *s, double t) {
     [h closeFile];
 }
 
-// Stuknięcie „z pliku” (do testów i skryptów): `echo 1 > ~/.claude/touchbar/tap`
-// działa jak dotknięcie małego przycisku, a `echo sid:<początek id> > …/tap`
-// jak wybranie tej konwersacji.
+// A tap “from a file” (for tests and scripts): `echo 1 > ~/.claude/touchbar/tap` acts
+// like a tap on the small button, and `echo sid:<start of id> > …/tap` like picking
+// that conversation.
 - (void)checkScriptedTap {
     NSString *p = [self.baseDir stringByAppendingPathComponent:@"tap"];
     NSString *s = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
     if (!s) return;
     [[NSFileManager defaultManager] removeItemAtPath:p error:nil];
     if ([s hasPrefix:@"sid:"]) {
-        // Przekazane procesowi od nakładki, który „naciska” swój duży przycisk.
+        // Passed on to the overlay process, which “presses” its own large button.
         [[s substringFromIndex:4] writeToFile:[self.baseDir stringByAppendingPathComponent:@"overlay-pick"]
                                    atomically:YES encoding:NSUTF8StringEncoding error:nil];
         return;
     }
-    [self smallTap:@"plik"];
+    [self smallTap:@"file"];
 }
 
-#pragma mark Sesje aplikacji Claude
+#pragma mark Claude desktop sessions
 
-// Odświeża powiązanie session_id z hooka -> konwersacja w aplikacji (id, tytuł,
-// kiedy ostatnio oglądana). Czyta tylko pliki zmienione od poprzedniego razu.
+// Refreshes the mapping from the hook's session_id to a conversation in the app (id,
+// title, when it was last looked at). Reads only files changed since the last time.
 - (void)refreshDesk {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *root = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Claude/claude-code-sessions"];
@@ -540,7 +543,7 @@ static NSImage *BigImage(Slot *s, double t) {
     self.focusedLocalID = top.localID;
 }
 
-#pragma mark Stan
+#pragma mark State
 
 - (TailInfo *)tailOf:(NSString *)path {
     if (path.length == 0) return nil;
@@ -571,7 +574,7 @@ static NSImage *BigImage(Slot *s, double t) {
         if (b[e - 1] == '\n') e--;
         NSInteger s = e;
         while (s > 0 && b[s - 1] != '\n') s--;
-        if (s == 0 && off > 0) break;  // urwany początek wiersza
+        if (s == 0 && off > 0) break;  // the start of the line is cut off
         end = s;
         if (e <= s) continue;
         size_t len = (size_t)(e - s);
@@ -604,8 +607,8 @@ static NSImage *BigImage(Slot *s, double t) {
 - (void)poll {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSDate *now = [NSDate date];
-    if (self.tick % 5 == 0) [self refreshDesk];          // co ~2 s
-    if (++self.tick % 75 == 0) [self present:NO];        // co ~30 s
+    if (self.tick % 5 == 0) [self refreshDesk];          // about every 2 s
+    if (++self.tick % 75 == 0) [self present:NO];        // about every 30 s
     BOOL claudeInFront = [[[NSWorkspace sharedWorkspace] frontmostApplication].bundleIdentifier isEqualToString:kClaudeBundleID];
 
     NSMutableDictionary<NSString *, Slot *> *active = [NSMutableDictionary dictionary];
@@ -625,8 +628,8 @@ static NSImage *BigImage(Slot *s, double t) {
 
         CState st = CIdle;
         if ([s isEqualToString:@"done"]) {
-            // Ptaszek zostaje, dopóki użytkownik nie zajrzy do tej konwersacji
-            // (albo 15 min). Dla sesji spoza aplikacji nie wiadomo, kiedy zajrzał: 5 s.
+            // The check mark stays until the user looks at that conversation (or 15 min).
+            // For a session outside the app there is no way to tell when they looked: 5 s.
             BOOL seen;
             if (!desk) {
                 seen = age >= 5;
@@ -638,7 +641,7 @@ static NSImage *BigImage(Slot *s, double t) {
             if (seen) [fm removeItemAtPath:p error:nil];
             else st = CDone;
         }
-        else if (age > 6 * 3600) st = CIdle;  // sesja pewnie padła w trakcie pracy
+        else if (age > 6 * 3600) st = CIdle;  // the session probably died mid-work
         else if ([s isEqualToString:@"waiting"]) st = CWaiting;
         else if ([s isEqualToString:@"tool"]) st = CTool;
         else if ([s isEqualToString:@"writing"]) st = CWriting;
@@ -646,7 +649,7 @@ static NSImage *BigImage(Slot *s, double t) {
 
         if (st == CThinking || st == CWriting || st == CTool) {
             TailInfo *ti = [self tailOf:transcript];
-            // Liczą się tylko wpisy nowsze niż ostatni sygnał z hooka.
+            // Only entries newer than the last hook signal count.
             if (ti.interrupted && ti.entryTime && [ti.entryTime timeIntervalSinceDate:mt] > -0.5) {
                 [fm removeItemAtPath:p error:nil];
                 st = CIdle;
@@ -663,7 +666,7 @@ static NSImage *BigImage(Slot *s, double t) {
     }
     if (self.tails.count > 40) [self.tails removeAllObjects];
 
-    // Stała kolejność: sesje stoją w takiej, w jakiej się pojawiły.
+    // Stable order: sessions stand in the order in which they appeared.
     for (NSString *sid in [self.order copy]) if (!active[sid]) [self.order removeObject:sid];
     for (NSString *sid in [active.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
         if (![self.order containsObject:sid]) [self.order addObject:sid];
@@ -674,7 +677,7 @@ static NSImage *BigImage(Slot *s, double t) {
         s.seed = (NSInteger)(sid.hash % 7);
         [slots addObject:s];
     }
-    while (slots.count > kMaxSlots) {  // za dużo: odpada najmniej pilna, najnowsza
+    while (slots.count > kMaxSlots) {  // too many: the least urgent, newest one is dropped
         Slot *drop = nil;
         for (Slot *s in slots) if (!drop || s.state <= drop.state) drop = s;
         [slots removeObject:drop];
@@ -682,19 +685,19 @@ static NSImage *BigImage(Slot *s, double t) {
 
     [self apply:slots];
     if (self.overlayMode) {
-        if (getppid() == 1) {  // proces główny zniknął
+        if (getppid() == 1) {  // the main process is gone
             [NSTouchBar dismissSystemModalTouchBar:self.bigBar];
             exit(0);
         }
         if (self.overlayShown && [NSDate timeIntervalSinceReferenceDate] - self.overlayTouchedAt > kOverlayIdleSeconds) {
-            [self hideOverlay:@"bezczynność"];
+            [self hideOverlay:@"idle"];
         }
         NSString *req = [self.baseDir stringByAppendingPathComponent:@"overlay-toggle"];
         if ([fm fileExistsAtPath:req]) {
             [fm removeItemAtPath:req error:nil];
-            // isVisible mówi też o schowaniu krzyżykiem, o którym inaczej byśmy nie wiedzieli.
-            if (self.overlayShown && self.bigBar.isVisible) [self hideOverlay:@"ponowne stuknięcie"];
-            else if (self.overlayWanted) [self showOverlay:@"stuknięcie w przycisk"];
+            // isVisible also reveals a dismissal by the close box, which we would not know about otherwise.
+            if (self.overlayShown && self.bigBar.isVisible) [self hideOverlay:@"tapped again"];
+            else if (self.overlayWanted) [self showOverlay:@"button tapped"];
         }
         NSString *pick = [self.baseDir stringByAppendingPathComponent:@"overlay-pick"];
         NSString *pre = [[NSString stringWithContentsOfFile:pick encoding:NSUTF8StringEncoding error:nil]
@@ -712,7 +715,7 @@ static NSImage *BigImage(Slot *s, double t) {
 
 - (void)apply:(NSArray<Slot *> *)slots {
     NSMutableArray<NSString *> *parts = [NSMutableArray array], *words = [NSMutableArray array];
-    NSMutableString *detail = [NSMutableString string];   // po wierszu na strefę, od lewej
+    NSMutableString *detail = [NSMutableString string];   // one line per conversation, left to right
     BOOL animate = NO;
     for (Slot *s in slots) {
         [parts addObject:[NSString stringWithFormat:@"%@:%ld:%@:%@", s.sid, (long)s.state, s.localID ?: @"", s.title ?: @""]];
@@ -728,11 +731,11 @@ static NSImage *BigImage(Slot *s, double t) {
         if (self.overlayMode) {
             [self updateOverlay];
         } else {
-            // Bieżący stan także do pliku — do podglądu i dla innych narzędzi.
+            // The current state also goes to a file — for inspection and for other tools.
             NSString *cur = words.count ? [words componentsJoinedByString:@" "] : L("spoczynek", "idle");
             [[cur stringByAppendingString:detail] writeToFile:[self.baseDir stringByAppendingPathComponent:@"current"]
                                                    atomically:YES encoding:NSUTF8StringEncoding error:nil];
-            BOOL anyWaiting = NO;   // któraś konwersacja czeka na użytkownika
+            BOOL anyWaiting = NO;   // some conversation is waiting for the user
             for (Slot *w in slots) if (w.state == CWaiting) anyWaiting = YES;
             self.button.bezelColor = anyWaiting ? ClaudeOrange(1) : nil;
         }
@@ -765,8 +768,8 @@ static NSImage *BigImage(Slot *s, double t) {
 
 @end
 
-// `ClaudeTouchBar --render plik.png [pl|en]`: rysuje przykładowe wyglądy do pliku —
-// po lewej mały przycisk w różnych stanach, po prawej duże przyciski nakładki.
+// `ClaudeTouchBar --render file.png [pl|en]`: draws sample looks to a file — the small
+// button in various states on the left, the overlay's large buttons on the right.
 static int RenderSamples(NSString *path) {
     NSArray<NSArray<NSNumber *> *> *rows = @[
         @[],
@@ -830,7 +833,7 @@ int main(int argc, const char *argv[]) {
         }
 
         BOOL overlay = (argc == 2 && strcmp(argv[1], "--overlay") == 0);
-        if (!overlay) {  // tylko jeden proces główny naraz
+        if (!overlay) {  // only one main process at a time
             NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@".claude/touchbar"];
             [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
             int fd = open([[dir stringByAppendingPathComponent:@"main.lock"] fileSystemRepresentation], O_CREAT | O_RDWR | O_CLOEXEC, 0644);
@@ -841,7 +844,7 @@ int main(int argc, const char *argv[]) {
         if (h) gSetPresence = (DFRPresenceFn)dlsym(h, "DFRElementSetControlStripPresenceForIdentifier");
         if (h) gShowsCloseBox = (void (*)(BOOL))dlsym(h, "DFRSystemModalShowsCloseBoxWhenFrontMost");
         if (!gSetPresence || ![NSTouchBarItem respondsToSelector:@selector(addSystemTrayItem:)]) {
-            fprintf(stderr, "ClaudeTouchBar: brak API Touch Bara w tym systemie\n");
+            fprintf(stderr, "ClaudeTouchBar: the Touch Bar API is not available on this system\n");
             return 1;
         }
 

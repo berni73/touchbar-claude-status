@@ -1,5 +1,5 @@
 #!/bin/sh
-# Buduje ClaudeTouchBar.app (wystarczą Command Line Tools, Xcode niepotrzebny).
+# Builds ClaudeTouchBar.app (the Command Line Tools are enough, Xcode is not needed).
 set -e
 cd "$(dirname "$0")"
 APP="ClaudeTouchBar.app"

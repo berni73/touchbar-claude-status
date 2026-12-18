@@ -114,8 +114,6 @@ Everything stays on your Mac. The app reads local files and sends nothing anywhe
 
 [PROMPT.md](PROMPT.md) contains two prompts for Claude Code: one that installs this repository on your Mac and checks that it works, and one that describes the whole solution so Claude can build it from scratch or adapt it.
 
-Code comments and log messages are in Polish.
-
 ## License
 
 MIT, see [LICENSE](LICENSE).

@@ -114,8 +114,6 @@ Wszystko zostaje na Twoim Macu. Apka czyta lokalne pliki i niczego nigdzie nie w
 
 W [PROMPT.pl.md](PROMPT.pl.md) są dwa prompty dla Claude Code: jeden instaluje to repozytorium na Twoim Macu i sprawdza, czy działa, a drugi opisuje całe rozwiązanie, żeby Claude mógł je zbudować od zera albo przerobić.
 
-Komentarze w kodzie i wpisy w logu są po polsku.
-
 ## Licencja
 
 MIT, patrz [LICENSE](LICENSE).
